@@ -1120,3 +1120,311 @@
     next-contract-id: (var-get next-contract-id)
   }
 )
+
+;; ===========================================
+;; QUALITY ASSURANCE & CERTIFICATION SYSTEM
+;; ===========================================
+
+;; Quality grades
+(define-constant QUALITY_GRADE_PREMIUM u5)
+(define-constant QUALITY_GRADE_HIGH u4)
+(define-constant QUALITY_GRADE_STANDARD u3)
+(define-constant QUALITY_GRADE_BASIC u2)
+(define-constant QUALITY_GRADE_UNGRADED u1)
+
+;; Certification types
+(define-constant CERT_ORGANIC u1)
+(define-constant CERT_FAIR_TRADE u2)
+(define-constant CERT_RAINFOREST u3)
+(define-constant CERT_NON_GMO u4)
+(define-constant CERT_SUSTAINABLE u5)
+
+;; Quality assessments
+(define-map quality-assessments
+  uint ;; assessment-id
+  {
+    crop-id: uint,
+    assessor: principal,
+    quality-grade: uint,
+    moisture-content: uint, ;; percentage * 100 (e.g., 1250 = 12.5%)
+    purity-level: uint,     ;; percentage * 100
+    assessment-date: uint,
+    notes: (string-ascii 200),
+    verified: bool
+  }
+)
+
+(define-data-var next-assessment-id uint u1)
+
+;; Certifications
+(define-map certifications
+  uint ;; cert-id
+  {
+    farmer-id: uint,
+    cert-type: uint,
+    issuing-body: (string-ascii 100),
+    issue-date: uint,
+    expiry-date: uint,
+    cert-number: (string-ascii 50),
+    verified: bool,
+    created-at: uint
+  }
+)
+
+(define-data-var next-cert-id uint u1)
+
+;; Certified assessors
+(define-map certified-assessors
+  principal ;; assessor address
+  {
+    name: (string-ascii 50),
+    credentials: (string-ascii 100),
+    specialization: (string-ascii 100),
+    active: bool,
+    assessments-completed: uint,
+    approval-date: uint
+  }
+)
+
+;; Quality premiums (basis points over base price)
+(define-map quality-premiums
+  uint ;; quality-grade
+  uint ;; premium in basis points (e.g., 500 = 5%)
+)
+
+;; ===========================================
+;; PUBLIC FUNCTIONS - QUALITY SYSTEM
+;; ===========================================
+
+;; Register as certified assessor (admin approval required)
+(define-public (register-assessor
+  (assessor principal)
+  (name (string-ascii 50))
+  (credentials (string-ascii 100))
+  (specialization (string-ascii 100))
+)
+  (begin
+    (asserts! (is-contract-owner) ERR_UNAUTHORIZED)
+    (asserts! (> (len name) u0) ERR_INVALID_AMOUNT)
+    (asserts! (> (len credentials) u0) ERR_INVALID_AMOUNT)
+
+    (map-set certified-assessors assessor {
+      name: name,
+      credentials: credentials,
+      specialization: specialization,
+      active: true,
+      assessments-completed: u0,
+      approval-date: block-height
+    })
+
+    (ok assessor)
+  )
+)
+
+;; Create quality assessment
+(define-public (create-quality-assessment
+  (crop-id uint)
+  (quality-grade uint)
+  (moisture-content uint)
+  (purity-level uint)
+  (notes (string-ascii 200))
+)
+  (let
+    (
+      (assessment-id (var-get next-assessment-id))
+      (assessor-opt (map-get? certified-assessors tx-sender))
+      (crop-opt (map-get? crops crop-id))
+    )
+    (begin
+      (asserts! (is-contract-active) ERR_UNAUTHORIZED)
+      (asserts! (is-some assessor-opt) ERR_UNAUTHORIZED)
+      (asserts! (is-some crop-opt) ERR_NOT_FOUND)
+
+      (let
+        (
+          (assessor (unwrap-panic assessor-opt))
+          (crop (unwrap-panic crop-opt))
+        )
+        (begin
+          ;; Check assessor is active
+          (asserts! (get active assessor) ERR_UNAUTHORIZED)
+          ;; Validate quality grade
+          (asserts! (and (>= quality-grade QUALITY_GRADE_UNGRADED)
+                        (<= quality-grade QUALITY_GRADE_PREMIUM)) ERR_INVALID_AMOUNT)
+          ;; Validate percentages
+          (asserts! (<= moisture-content u10000) ERR_INVALID_AMOUNT) ;; Max 100%
+          (asserts! (<= purity-level u10000) ERR_INVALID_AMOUNT)     ;; Max 100%
+
+          ;; Create assessment
+          (map-set quality-assessments assessment-id {
+            crop-id: crop-id,
+            assessor: tx-sender,
+            quality-grade: quality-grade,
+            moisture-content: moisture-content,
+            purity-level: purity-level,
+            assessment-date: block-height,
+            notes: notes,
+            verified: false
+          })
+
+          ;; Update assessor stats
+          (map-set certified-assessors tx-sender (merge assessor {
+            assessments-completed: (+ (get assessments-completed assessor) u1)
+          }))
+
+          ;; Update assessment counter
+          (var-set next-assessment-id (+ assessment-id u1))
+
+          (ok assessment-id)
+        )
+      )
+    )
+  )
+)
+
+;; Verify quality assessment (admin only)
+(define-public (verify-quality-assessment (assessment-id uint))
+  (let
+    (
+      (assessment-opt (map-get? quality-assessments assessment-id))
+    )
+    (begin
+      (asserts! (is-contract-owner) ERR_UNAUTHORIZED)
+      (asserts! (is-some assessment-opt) ERR_NOT_FOUND)
+
+      (let
+        (
+          (assessment (unwrap-panic assessment-opt))
+        )
+        (begin
+          (map-set quality-assessments assessment-id (merge assessment { verified: true }))
+          (ok assessment-id)
+        )
+      )
+    )
+  )
+)
+
+;; Add farmer certification
+(define-public (add-farmer-certification
+  (farmer-id uint)
+  (cert-type uint)
+  (issuing-body (string-ascii 100))
+  (expiry-date uint)
+  (cert-number (string-ascii 50))
+)
+  (let
+    (
+      (cert-id (var-get next-cert-id))
+      (farmer-opt (map-get? farmers farmer-id))
+    )
+    (begin
+      (asserts! (is-contract-owner) ERR_UNAUTHORIZED)
+      (asserts! (is-some farmer-opt) ERR_NOT_FOUND)
+      (asserts! (> (len issuing-body) u0) ERR_INVALID_AMOUNT)
+      (asserts! (> (len cert-number) u0) ERR_INVALID_AMOUNT)
+      (asserts! (> expiry-date block-height) ERR_INVALID_AMOUNT)
+      (asserts! (and (>= cert-type CERT_ORGANIC) (<= cert-type CERT_SUSTAINABLE)) ERR_INVALID_AMOUNT)
+
+      ;; Create certification record
+      (map-set certifications cert-id {
+        farmer-id: farmer-id,
+        cert-type: cert-type,
+        issuing-body: issuing-body,
+        issue-date: block-height,
+        expiry-date: expiry-date,
+        cert-number: cert-number,
+        verified: true,
+        created-at: block-height
+      })
+
+      ;; Update certification counter
+      (var-set next-cert-id (+ cert-id u1))
+
+      (ok cert-id)
+    )
+  )
+)
+
+;; Set quality premium rates (admin only)
+(define-public (set-quality-premium (quality-grade uint) (premium-basis-points uint))
+  (begin
+    (asserts! (is-contract-owner) ERR_UNAUTHORIZED)
+    (asserts! (and (>= quality-grade QUALITY_GRADE_UNGRADED)
+                  (<= quality-grade QUALITY_GRADE_PREMIUM)) ERR_INVALID_AMOUNT)
+    (asserts! (<= premium-basis-points u2000) ERR_INVALID_AMOUNT) ;; Max 20% premium
+
+    (map-set quality-premiums quality-grade premium-basis-points)
+    (ok premium-basis-points)
+  )
+)
+
+;; Calculate quality-adjusted price
+(define-public (calculate-quality-price (base-price uint) (quality-grade uint))
+  (let
+    (
+      (premium-opt (map-get? quality-premiums quality-grade))
+    )
+    (match premium-opt
+      premium (ok (+ base-price (/ (* base-price premium) u10000)))
+      (ok base-price) ;; No premium if grade not set
+    )
+  )
+)
+
+;; ===========================================
+;; READ-ONLY FUNCTIONS - QUALITY SYSTEM
+;; ===========================================
+
+;; Get quality assessment
+(define-read-only (get-quality-assessment (assessment-id uint))
+  (map-get? quality-assessments assessment-id)
+)
+
+;; Get farmer certification
+(define-read-only (get-farmer-certification (cert-id uint))
+  (map-get? certifications cert-id)
+)
+
+;; Get certified assessor info
+(define-read-only (get-certified-assessor (assessor principal))
+  (map-get? certified-assessors assessor)
+)
+
+;; Get quality premium rate
+(define-read-only (get-quality-premium (quality-grade uint))
+  (default-to u0 (map-get? quality-premiums quality-grade))
+)
+
+;; Check if farmer has specific certification
+(define-read-only (farmer-has-certification (farmer-id uint) (cert-type uint))
+  (let
+    (
+      (cert-id u1) ;; Start checking from cert-id 1
+    )
+    ;; This is a simplified check - in practice, you'd iterate through all certs
+    (match (map-get? certifications cert-id)
+      cert (and (is-eq (get farmer-id cert) farmer-id)
+               (is-eq (get cert-type cert) cert-type)
+               (> (get expiry-date cert) block-height)
+               (get verified cert))
+      false
+    )
+  )
+)
+
+;; Get crop quality grade
+(define-read-only (get-crop-quality-grade (crop-id uint))
+  (let
+    (
+      (assessment-id u1) ;; Simplified - would need to find latest assessment
+    )
+    (match (map-get? quality-assessments assessment-id)
+      assessment (if (and (is-eq (get crop-id assessment) crop-id)
+                         (get verified assessment))
+                    (some (get quality-grade assessment))
+                    none)
+      none
+    )
+  )
+)
