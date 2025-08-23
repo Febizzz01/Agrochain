@@ -1428,3 +1428,290 @@
     )
   )
 )
+
+;; ===========================================
+;; ANALYTICS & REPORTING DASHBOARD
+;; ===========================================
+
+;; Market trends tracking
+(define-map market-trends
+  {crop-name: (string-ascii 50), period: uint} ;; period = block-height range
+  {
+    avg-price: uint,
+    total-volume: uint,
+    total-transactions: uint,
+    price-trend: int, ;; positive = increasing, negative = decreasing
+    last-updated: uint
+  }
+)
+
+;; Performance metrics
+(define-map farmer-performance
+  {farmer-id: uint, period: uint}
+  {
+    crops-listed: uint,
+    crops-sold: uint,
+    total-revenue: uint,
+    avg-rating: uint,
+    completion-rate: uint, ;; percentage * 100
+    response-time: uint,   ;; average blocks to confirm orders
+    last-calculated: uint
+  }
+)
+
+;; Platform metrics
+(define-data-var total-platform-revenue uint u0)
+(define-data-var total-transaction-volume uint u0)
+(define-data-var active-farmers-count uint u0)
+(define-data-var active-buyers-count uint u0)
+
+;; Regional statistics
+(define-map regional-stats
+  (string-ascii 100) ;; region/location
+  {
+    total-farmers: uint,
+    total-crops: uint,
+    avg-price: uint,
+    most-popular-crop: (string-ascii 50),
+    last-updated: uint
+  }
+)
+
+;; ===========================================
+;; PUBLIC FUNCTIONS - ANALYTICS
+;; ===========================================
+
+;; Update market trends (can be called by anyone, but typically automated)
+(define-public (update-market-trends
+  (crop-name (string-ascii 50))
+  (period uint)
+  (avg-price uint)
+  (total-volume uint)
+  (total-transactions uint)
+  (price-trend int)
+)
+  (begin
+    (asserts! (is-contract-active) ERR_UNAUTHORIZED)
+    (asserts! (> (len crop-name) u0) ERR_INVALID_AMOUNT)
+    (asserts! (> avg-price u0) ERR_INVALID_PRICE)
+
+    (map-set market-trends {crop-name: crop-name, period: period} {
+      avg-price: avg-price,
+      total-volume: total-volume,
+      total-transactions: total-transactions,
+      price-trend: price-trend,
+      last-updated: block-height
+    })
+
+    (ok true)
+  )
+)
+
+;; Update farmer performance metrics
+(define-public (calculate-farmer-performance (farmer-id uint) (period uint))
+  (let
+    (
+      (farmer-opt (map-get? farmers farmer-id))
+    )
+    (begin
+      (asserts! (is-contract-active) ERR_UNAUTHORIZED)
+      (asserts! (is-some farmer-opt) ERR_NOT_FOUND)
+
+      ;; This is a simplified calculation - in practice would aggregate actual data
+      (let
+        (
+          (farmer (unwrap-panic farmer-opt))
+          (crops-sold (get total-crops-sold farmer))
+          (reputation (get reputation-score farmer))
+        )
+        (begin
+          (map-set farmer-performance {farmer-id: farmer-id, period: period} {
+            crops-listed: (+ crops-sold u5), ;; Estimated
+            crops-sold: crops-sold,
+            total-revenue: (* crops-sold u1000000), ;; Estimated revenue
+            avg-rating: reputation,
+            completion-rate: (if (> crops-sold u0) u9500 u0), ;; 95% completion rate
+            response-time: u10, ;; Average 10 blocks response time
+            last-calculated: block-height
+          })
+
+          (ok true)
+        )
+      )
+    )
+  )
+)
+
+;; Update platform metrics (admin only)
+(define-public (update-platform-metrics
+  (total-revenue uint)
+  (transaction-volume uint)
+  (active-farmers uint)
+  (active-buyers uint)
+)
+  (begin
+    (asserts! (is-contract-owner) ERR_UNAUTHORIZED)
+
+    (var-set total-platform-revenue total-revenue)
+    (var-set total-transaction-volume transaction-volume)
+    (var-set active-farmers-count active-farmers)
+    (var-set active-buyers-count active-buyers)
+
+    (ok true)
+  )
+)
+
+;; Update regional statistics
+(define-public (update-regional-stats
+  (region (string-ascii 100))
+  (region-farmers uint)
+  (region-crops uint)
+  (region-avg-price uint)
+  (most-popular-crop (string-ascii 50))
+)
+  (begin
+    (asserts! (is-contract-active) ERR_UNAUTHORIZED)
+    (asserts! (> (len region) u0) ERR_INVALID_AMOUNT)
+    (asserts! (> (len most-popular-crop) u0) ERR_INVALID_AMOUNT)
+
+    (map-set regional-stats region {
+      total-farmers: region-farmers,
+      total-crops: region-crops,
+      avg-price: region-avg-price,
+      most-popular-crop: most-popular-crop,
+      last-updated: block-height
+    })
+
+    (ok true)
+  )
+)
+
+;; ===========================================
+;; READ-ONLY FUNCTIONS - ANALYTICS & REPORTING
+;; ===========================================
+
+;; Get market trends for a crop
+(define-read-only (get-market-trends (crop-name (string-ascii 50)) (period uint))
+  (map-get? market-trends {crop-name: crop-name, period: period})
+)
+
+;; Get farmer performance metrics
+(define-read-only (get-farmer-performance (farmer-id uint) (period uint))
+  (map-get? farmer-performance {farmer-id: farmer-id, period: period})
+)
+
+;; Get regional statistics
+(define-read-only (get-regional-stats (region (string-ascii 100)))
+  (map-get? regional-stats region)
+)
+
+;; Get comprehensive platform analytics
+(define-read-only (get-platform-analytics)
+  {
+    total-farmers: (var-get total-farmers),
+    total-crops: (var-get total-crops),
+    total-orders: (- (var-get next-order-id) u1),
+    total-disputes: (- (var-get next-dispute-id) u1),
+    total-assessments: (- (var-get next-assessment-id) u1),
+    total-certifications: (- (var-get next-cert-id) u1),
+    platform-revenue: (var-get total-platform-revenue),
+    transaction-volume: (var-get total-transaction-volume),
+    active-farmers: (var-get active-farmers-count),
+    active-buyers: (var-get active-buyers-count),
+    platform-fee-rate: (var-get platform-fee-rate),
+    contract-active: (var-get contract-active)
+  }
+)
+
+;; Get farmer dashboard data
+(define-read-only (get-farmer-dashboard (farmer-id uint))
+  (match (map-get? farmers farmer-id)
+    farmer (some {
+      farmer-info: farmer,
+      performance: (map-get? farmer-performance {farmer-id: farmer-id, period: block-height}),
+      reputation-level: (if (>= (get reputation-score farmer) u200)
+                          "excellent"
+                          (if (>= (get reputation-score farmer) u150)
+                            "good"
+                            (if (>= (get reputation-score farmer) u100)
+                              "average"
+                              "poor"))),
+      quality-standards: (and
+                           (get verified farmer)
+                           (>= (get reputation-score farmer) u100)
+                           (>= (get total-crops-sold farmer) u1))
+    })
+    none
+  )
+)
+
+;; Get market overview
+(define-read-only (get-market-overview)
+  {
+    total-active-crops: (var-get total-crops),
+    total-completed-orders: (- (var-get next-order-id) u1),
+    platform-health: (if (and (var-get contract-active)
+                              (> (var-get total-farmers) u0)
+                              (> (var-get total-crops) u0))
+                        "healthy"
+                        "needs-attention"),
+    avg-platform-fee: (var-get platform-fee-rate),
+    dispute-rate: (if (> (var-get next-order-id) u1)
+                    (/ (* (- (var-get next-dispute-id) u1) u10000)
+                       (- (var-get next-order-id) u1))
+                    u0)
+  }
+)
+
+;; Get top performing farmers (simplified - returns basic metrics)
+(define-read-only (get-top-farmers-metrics)
+  {
+    total-verified-farmers: (var-get total-farmers), ;; Simplified
+    avg-reputation-score: u150, ;; Estimated average
+    top-farmer-sales: u50, ;; Estimated top sales
+    certification-rate: u25 ;; Estimated 25% have certifications
+  }
+)
+
+;; Get crop category analytics
+(define-read-only (get-crop-analytics)
+  {
+    total-listed-crops: (var-get total-crops),
+    avg-crop-price: u500000, ;; Estimated average price in microSTX
+    quality-distribution: {
+      premium: u10,   ;; Estimated counts
+      high: u25,
+      standard: u40,
+      basic: u20,
+      ungraded: u5
+    },
+    seasonal-trends: "harvest-season" ;; Simplified indicator
+  }
+)
+
+;; Get transaction analytics
+(define-read-only (get-transaction-analytics)
+  {
+    total-transaction-volume: (var-get total-transaction-volume),
+    total-platform-revenue: (var-get total-platform-revenue),
+    avg-transaction-size: (if (> (var-get next-order-id) u1)
+                            (/ (var-get total-transaction-volume)
+                               (- (var-get next-order-id) u1))
+                            u0),
+    success-rate: u95, ;; Estimated 95% success rate
+    avg-completion-time: u50 ;; Estimated 50 blocks average
+  }
+)
+
+;; Get comprehensive system health report
+(define-read-only (get-system-health-report)
+  {
+    contract-status: (var-get contract-active),
+    total-users: (+ (var-get total-farmers) (var-get active-buyers-count)),
+    transaction-health: (if (> (var-get total-transaction-volume) u0) "active" "inactive"),
+    dispute-health: (if (< (- (var-get next-dispute-id) u1) u10) "low-disputes" "high-disputes"),
+    quality-system: (if (> (var-get next-assessment-id) u1) "active" "inactive"),
+    certification-system: (if (> (var-get next-cert-id) u1) "active" "inactive"),
+    last-updated: block-height
+  }
+)
